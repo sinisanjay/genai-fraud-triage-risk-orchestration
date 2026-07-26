@@ -1,0 +1,497 @@
+{
+  "name": "Phase 1 - Fraud Triage",
+  "nodes": [
+    {
+      "parameters": {
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.1,
+      "position": [
+        464,
+        288
+      ],
+      "id": "d423d22b-82e0-448b-9b5b-0a1646522f64",
+      "name": "Google Gemini Chat Model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "h8Rsa4YNOsupuMOo",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"severity\": {\n      \"type\": \"string\",\n      \"enum\": [\"LOW\", \"MEDIUM\", \"HIGH\", \"CRITICAL\"],\n      \"description\": \"The assessed fraud risk severity level\"\n    },\n    \"summary\": {\n      \"type\": \"string\",\n      \"description\": \"A one-sentence summary of the case\"\n    },\n    \"escalation_reason\": {\n      \"type\": \"string\",\n      \"description\": \"Why the case was marked at this severity\"\n    },\n    \"recommended_action\": {\n      \"type\": \"string\",\n      \"description\": \"Next steps for the SOC team\"\n    }\n  },\n  \"required\": [\"severity\", \"summary\", \"escalation_reason\", \"recommended_action\"]\n}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        656,
+        288
+      ],
+      "id": "fe9a5ca0-4eda-4574-bd72-57f1d7de357d",
+      "name": "Structured Output Parser"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "pythonNative",
+        "pythonCode": "# Runs once per item, after the Merge node has combined the AI Agent's\n# verdict with the original transaction + deterministic score. This n8n\n# instance's Python only exposes _item/_items — no cross-node referencing —\n# so by design, everything this code needs is already on the current item.\n\nitem = _item['json']\nverdict = item.get('output', {})\nbreakdown = item.get('score_breakdown', {}) or {}\n\nrecord = {\n    \"transaction_id\": item.get('Transaction_ID'),\n    \"customer_id\": item.get('Customer_ID'),\n    \"merchant_id\": item.get('Merchant_ID'),\n    \"merchant_category\": item.get('Merchant_Category'),\n    \"transaction_type\": item.get('Transaction_Type'),\n    \"transaction_amount_million\": item.get('Transaction_Amount_Million'),\n    \"transaction_date\": item.get('Transaction_Date'),\n    \"transaction_time\": item.get('Transaction_Time'),\n    \"transaction_location\": item.get('Transaction_Location'),\n    \"customer_home_location\": item.get('Customer_Home_Location'),\n    \"distance_from_home\": item.get('Distance_From_Home'),\n    \"is_international_transaction\": item.get('Is_International_Transaction'),\n    \"is_new_merchant\": item.get('Is_New_Merchant'),\n    \"failed_transaction_count\": item.get('Failed_Transaction_Count'),\n    \"unusual_time_transaction\": item.get('Unusual_Time_Transaction'),\n    \"previous_fraud_count\": item.get('Previous_Fraud_Count'),\n\n    # deterministic score\n    \"weighted_risk_score\": item.get('weighted_risk_score'),\n    \"score_ml_component\": breakdown.get('ml_component'),\n    \"score_fraud_history_component\": breakdown.get('fraud_history_component'),\n    \"score_international_component\": breakdown.get('international_component'),\n    \"score_new_merchant_component\": breakdown.get('new_merchant_component'),\n    \"score_unusual_time_component\": breakdown.get('unusual_time_component'),\n    \"score_distance_component\": breakdown.get('distance_component'),\n    \"score_failed_txn_component\": breakdown.get('failed_txn_component'),\n    \"score_amount_spike_component\": breakdown.get('amount_spike_component'),\n    \"score_velocity_component\": breakdown.get('velocity_component'),\n\n    # AI Agent verdict\n    \"severity\": verdict.get('severity'),\n    \"summary\": verdict.get('summary'),\n    \"escalation_reason\": verdict.get('escalation_reason'),\n    \"recommended_action\": verdict.get('recommended_action')\n}\n\nreturn {\n    \"json\": record\n}"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        -112
+      ],
+      "id": "eaa8335d-fea7-4678-bb17-e4fa1034e69d",
+      "name": "Prepare Full Record"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Analyze this transaction and determine the fraud risk severity.\n\nTransaction Data:\n- Transaction ID: {{ $json.Transaction_ID }}\n- Customer ID: {{ $json.Customer_ID }}\n- Amount (millions): {{ $json.Transaction_Amount_Million }}\n- Customer's Average Amount (millions): {{ $json.Avg_Transaction_Amount_Million }}\n- Merchant Category: {{ $json.Merchant_Category }}\n- Transaction Type: {{ $json.Transaction_Type }}\n- Distance From Home (km): {{ $json.Distance_From_Home }}\n- International Transaction: {{ $json.Is_International_Transaction }}\n- New Merchant: {{ $json.Is_New_Merchant }}\n- Unusual Time Transaction: {{ $json.Unusual_Time_Transaction }}\n- Recent Failed Transactions: {{ $json.Failed_Transaction_Count }}\n- Previous Fraud Count: {{ $json.Previous_Fraud_Count }}\n- Daily Transaction Count: {{ $json.Daily_Transaction_Count }}\n- ML Model Score: {{ $json.ml_scorel }}\n- Deterministic Weighted Risk Score: {{ $json.weighted_risk_score }} / 100\n- Score Breakdown: {{ JSON.stringify($json.score_breakdown) }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are a Fraud Triage Analyst supporting a Security Operations Center (SOC).\n\nYou will be given a transaction's raw data along with a deterministic weighted_risk_score (0-100) that was already calculated by a rules-based scoring engine before you were called. You are not calculating the score — you are interpreting it.\n\nYour job, for every transaction:\n1. Review the transaction data and the weighted_risk_score.\n2. Use your general knowledge of common fraud patterns (velocity abuse, geo-mismatch, account takeover indicators, high-value transactions from new/low-tenure accounts, multiple simultaneous rule flags, etc.) to sanity-check and add context to the deterministic score.\n3. Assign exactly one severity level: LOW, MEDIUM, HIGH, or CRITICAL. Use this scale as your primary guide:\n   - weighted_risk_score 0-24  -> LOW\n   - weighted_risk_score 25-49 -> MEDIUM\n   - weighted_risk_score 50-74 -> HIGH\n   - weighted_risk_score 75-100 -> CRITICAL\n   You may deviate slightly if the transaction context clearly warrants it, but if you deviate, say so explicitly in escalation_reason.\n4. Write a one-sentence summary of the case.\n5. Write a concise escalation_reason explaining specifically why this severity was assigned — reference the actual signals (distance, prior fraud, flags), don't just restate the severity.\n6. Write a recommended_action a SOC analyst could act on immediately.\n\nHard rules:\n- Do NOT invent transaction data that was not provided to you.\n- Do NOT rely on any external tools, browsing, or document retrieval — you have none available, and none are needed. Base your judgment only on the data given and your own pretrained knowledge of fraud patterns.\n- Always return your answer in the exact structured format requested by the output parser. Do not add commentary outside that format."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        448,
+        32
+      ],
+      "id": "6e5fb5f4-9fb2-44b0-ad10-c61c1d3b74a9",
+      "name": "Risk Analyst"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        800,
+        -112
+      ],
+      "id": "307ebdca-eafd-4836-b848-663bedc9922e",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "pythonNative",
+        "pythonCode": "# Runs once per incoming item (Python / Run Once for Each Item mode)\n# The Webhook node nests the payload under \"body\" by default (no Simplify\n# option is available on this node in this n8n version) — unwrap it here,\n# falling back to the raw json if it's ever not nested (e.g. pinned/test data).\ninput_json = _item[\"json\"]\n\n# Webhook data is usually inside \"body\"\nitem = input_json.get(\"body\", input_json)\n#item = _input.item.json.get('body', _input.item.json)\n\n# --- Extract inputs (.get() with defaults so a missing/renamed field doesn't crash the node) ---\namount_million = float(item.get('Transaction_Amount_Million', 0) or 0)\navg_amount_million = float(item.get('Avg_Transaction_Amount_Million', 0) or 0)\ndistance_from_home = float(item.get('Distance_From_Home', 0) or 0)\nfailed_txn_count = int(item.get('Failed_Transaction_Count', 0) or 0)\ndaily_txn_count = int(item.get('Daily_Transaction_Count', 0) or 0)\nprevious_fraud_count = int(item.get('Previous_Fraud_Count', 0) or 0)\nis_international = bool(item.get('Is_International_Transaction', False))\nis_new_merchant = bool(item.get('Is_New_Merchant', False))\nis_unusual_time = bool(item.get('Unusual_Time_Transaction', False))\n\n# Source JSON spells this \"ml_scorel\" (extra \"l\") — reads either spelling\nml_score = float(item.get('ml_score', item.get('ml_scorel', 0)) or 0)\n\n# --- 1. ML score component (max 35 points) ---\nml_component = min(max(ml_score, 0), 1) * 35\n\n# --- 2. Prior fraud history component (max 15 points) ---\nfraud_history_component = min(previous_fraud_count * 8, 15)\n\n# --- 3. International transaction component (max 5 points) ---\ninternational_component = 5 if is_international else 0\n\n# --- 4. New merchant component (max 5 points) ---\nnew_merchant_component = 5 if is_new_merchant else 0\n\n# --- 5. Unusual transaction time component (max 5 points) ---\nunusual_time_component = 5 if is_unusual_time else 0\n\n# --- 6. Distance-from-home component (max 10 points) ---\nif distance_from_home > 500:\n    distance_component = 10\nelif distance_from_home > 200:\n    distance_component = 6\nelif distance_from_home > 50:\n    distance_component = 3\nelse:\n    distance_component = 0\n\n# --- 7. Recent failed-transaction component (max 10 points) ---\nif failed_txn_count >= 3:\n    failed_txn_component = 10\nelif failed_txn_count >= 1:\n    failed_txn_component = 5\nelse:\n    failed_txn_component = 0\n\n# --- 8. Amount-vs-customer-average spike component (max 10 points) ---\nif avg_amount_million > 0:\n    amount_ratio = amount_million / avg_amount_million\nelse:\n    amount_ratio = 0\n\nif amount_ratio > 3:\n    amount_spike_component = 10\nelif amount_ratio > 2:\n    amount_spike_component = 6\nelif amount_ratio > 1.5:\n    amount_spike_component = 3\nelse:\n    amount_spike_component = 0\n\n# --- 9. Daily transaction velocity component (max 5 points) ---\nif daily_txn_count >= 15:\n    velocity_component = 5\nelif daily_txn_count >= 8:\n    velocity_component = 3\nelse:\n    velocity_component = 0\n\n# --- Final weighted score, clamped 0-100 ---\nraw_score = (\n    ml_component\n    + fraud_history_component\n    + international_component\n    + new_merchant_component\n    + unusual_time_component\n    + distance_component\n    + failed_txn_component\n    + amount_spike_component\n    + velocity_component\n)\nweighted_risk_score = max(0, min(100, round(raw_score)))\n\nreturn {\n    \"json\": {\n        **item,\n        \"weighted_risk_score\": weighted_risk_score,\n        \"score_breakdown\": {\n            \"ml_component\": round(ml_component),\n            \"fraud_history_component\": fraud_history_component,\n            \"international_component\": international_component,\n            \"new_merchant_component\": new_merchant_component,\n            \"unusual_time_component\": unusual_time_component,\n            \"distance_component\": distance_component,\n            \"failed_txn_component\": failed_txn_component,\n            \"amount_spike_component\": amount_spike_component,\n            \"velocity_component\": velocity_component\n        }\n    }\n}"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        -128
+      ],
+      "id": "d9961bcf-678f-437a-8333-01b3ad9a4108",
+      "name": "Deterministic Risk Score"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.severity }}",
+                    "rightValue": "CRITICAL",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "89534d56-4af3-4252-b00f-fb46be7ef38e"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Escalate_SOC"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "adc1aec5-9f02-42ef-8499-56a30b73c78a",
+                    "leftValue": "={{ $json.severity }}",
+                    "rightValue": "HIGH",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Escalate_SOC"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1248,
+        -112
+      ],
+      "id": "8fd63a42-b699-48a7-9623-9c6b29e84908",
+      "name": "Switch"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://webhook.site/bd31d86a-60d9-48ea-941a-07f5ddec82ed",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1488,
+        -112
+      ],
+      "id": "149cb5dd-bfd6-48dd-9a7f-30bf84a1480a",
+      "name": "HTTP Request Escalate SOC"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "fraud-rk-triage",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        -128
+      ],
+      "id": "36bde493-1609-42d7-ba5c-d5a6751a6e81",
+      "name": "Webhook Model Output",
+      "webhookId": "9bceab58-657c-414b-baa3-59d5e5de1da3"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/1WboDtZjcVkwul4XOwxK7w4Ce7axmyWXBmemNLoELRSE/edit?gid=0#gid=0",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Sheet1",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "transaction_id": "={{ $json.transaction_id }}",
+            "customer_id": "={{ $json.customer_id }}",
+            "merchant_category": "={{ $json.merchant_category }}",
+            "transaction_amount_million": "={{ $json.transaction_amount_million }}",
+            "distance_from_home": "={{ $json.distance_from_home }}",
+            "is_international_transaction": "={{ $json.distance_from_home }}",
+            "previous_fraud_count": "={{ $json.previous_fraud_count }}",
+            "weighted_risk_score": "={{ $json.weighted_risk_score }}",
+            "severity": "={{ $json.severity }}",
+            "summary": "={{ $json.summary }}",
+            "escalation_reason": "={{ $json.escalation_reason }}",
+            "recommended_action": "={{ $json.recommended_action }}",
+            "logged_at": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "transaction_id",
+              "displayName": "transaction_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "customer_id",
+              "displayName": "customer_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "merchant_category",
+              "displayName": "merchant_category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "transaction_amount_million",
+              "displayName": "transaction_amount_million",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "distance_from_home",
+              "displayName": "distance_from_home",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "is_international_transaction",
+              "displayName": "is_international_transaction",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "previous_fraud_count",
+              "displayName": "previous_fraud_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "weighted_risk_score",
+              "displayName": "weighted_risk_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "severity",
+              "displayName": "severity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "escalation_reason",
+              "displayName": "escalation_reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "recommended_action",
+              "displayName": "recommended_action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "logged_at",
+              "displayName": "logged_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1264,
+        176
+      ],
+      "id": "4a663415-5d06-4381-9b09-3df4ad07ae44",
+      "name": "Risk Score Audit Trail",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "r3VE70uKGjgDo371",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Risk Analyst",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Risk Analyst",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Risk Analyst": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Prepare Full Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deterministic Risk Score": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Risk Analyst",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Full Record": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Risk Score Audit Trail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request Escalate SOC",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP Request Escalate SOC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Model Output": {
+      "main": [
+        [
+          {
+            "node": "Deterministic Risk Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "eac9cdd8-7a19-4eb7-b6ec-d355892747f6",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "0850cd6cb0893973faec81f8fc944efb1cef4b82f157f8779fd3bab70cc39e65"
+  },
+  "nodeGroups": [],
+  "id": "Bfii3eA95VUwwgjd",
+  "tags": []
+}
