@@ -54,7 +54,7 @@ Phase 2 (see Roadmap) intentionally moves into data-science territory — buildi
 ## Approach
 
 1. **Score deterministically** — `Risk Score Engine` (Python) computes a weighted 0–100 risk score from transaction features (distance from home, prior fraud count, transaction velocity, international/new-merchant flags, the upstream ML score, etc.), with a full component-by-component breakdown for auditability.
-2. **Reason with an LLM** — an **AI Agent** (Anthropic Claude or OpenAI, configurable) reviews the same transaction plus the deterministic score and its breakdown, and returns a structured verdict — `severity`, `summary`, `escalation_reason`, `recommended_action` — enforced via a Structured Output Parser so the output is always machine-parseable, never free text.
+2. **Reason with an LLM** — an **AI Agent** (Gemini Chat Model, Anthropic Claude or OpenAI, configurable) reviews the same transaction plus the deterministic score and its breakdown, and returns a structured verdict — `severity`, `summary`, `escalation_reason`, `recommended_action` — enforced via a Structured Output Parser so the output is always machine-parseable, never free text.
 3. **Reunite and flatten** — n8n's AI Agent node drops the original transaction fields, so a **Merge** node (combine by position) reunites the AI verdict with the original transaction + deterministic score, and a **Prepare Full Record** node (Python) flattens everything into one clean record.
 4. **Route the decision** — a **Switch** node checks `severity`: `CRITICAL` or `HIGH` → escalate; everything else falls through.
    - **Escalate branch** → an **HTTP Request** posts the full record to the SOC's alerting endpoint.
